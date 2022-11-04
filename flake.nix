@@ -56,6 +56,11 @@
         (system:
           let
             pkgs = nixpkgs.legacyPackages.${system};
+            importCheck = test:
+              import test {
+                inherit nixpkgs system;
+                modules = [ self.nixosModule ];
+              };
             mkTest = { name, configuration }:
               pkgs.testers.runNixOSTest {
                 inherit name;
@@ -215,6 +220,7 @@
               {
                 inherit self;
               };
+            modules = importCheck ./tests/modules.nix;
             nixos = mkTest {
               name = "nixos-persistence";
               configuration = {
