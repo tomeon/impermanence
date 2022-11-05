@@ -221,6 +221,7 @@
                 inherit self;
               };
             modules = importCheck ./tests/modules.nix;
+            nixos-permissions = importCheck ./tests/nixos.nix;
             nixos = mkTest {
               name = "nixos-persistence";
               configuration = {
