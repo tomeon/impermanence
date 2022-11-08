@@ -429,9 +429,9 @@ in
                           inherit (dir.defaultPerms) user group mode;
                         };
                         # Create new directory items for all parent
-                        # directories of a directory.
+                        # directories of a directory, except `/`.
                         mkParents = dir:
-                          map (mkParent dir) (parentsOf dir.directory);
+                          map (mkParent dir) (filter (p: p != "/") (parentsOf dir.directory));
                       in
                       unique (flatten (map mkParents dirs));
 
@@ -531,7 +531,9 @@ in
                 dirPaths = catAttrs "dirPath" directories;
                 duplicateDirs = duplicates dirPaths;
 
-                allPaths = unique (concatMap parentsOf (filePaths ++ dirPaths));
+                # `/` is mounted in stage 1 whether or not
+                # `fileSystems."/".neededForBoot` is set.
+                allPaths = filter (p: p != "/") (unique (concatMap parentsOf (filePaths ++ dirPaths)));
               in
               submoduleAssertions
               ++ fileAssertions
