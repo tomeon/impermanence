@@ -19,6 +19,8 @@ let
     attrValues
     catAttrs
     mapAttrsToList
+    unique
+    concatMap
     ;
   inherit (lib.types)
     coercedTo
@@ -168,6 +170,18 @@ let
         filter (v: v.enable) paths;
     in
     zipAttrsWith (_: flatten) (nixos ++ nixosUsers ++ homeManager);
+
+  recursivePersistentPaths =
+    let
+      pointsIntoPersistentStoragePath = a: b: strictPrefix b.normalized.persistentStoragePath a.normalized.destination;
+      findMatches = dir: dirs: unique (map (match: match.persistentStoragePath) (filter (pointsIntoPersistentStoragePath dir) dirs));
+      mapMatches = dir: dirs: map (match: { inherit (dir) destination source; persistentStoragePath = match; }) (findMatches dir dirs);
+    in
+    dirs:
+    let
+      normalized = normalizeDirs dirs;
+    in
+    concatMap (dir: mapMatches dir normalized) normalized;
 in
 {
   inherit
@@ -181,5 +195,6 @@ in
     coercedToFile
     toposortDirs
     extractPersistentStoragePaths
+    recursivePersistentPaths
     ;
 }

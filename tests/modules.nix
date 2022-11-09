@@ -85,6 +85,10 @@ let
       environment.persistence."/abc".directories = [ "/hello" ];
     };
 
+    testRecursivePersistentPaths = checkAssertionsMatch "Recursive persistent storage paths are not supported" {
+      environment.persistence."/abc".directories = [ "/abc/def" ];
+    };
+
     testNoSpuriousSourcePrefixDetection =
       let
         result = mkSystem {
