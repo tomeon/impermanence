@@ -164,7 +164,7 @@ let
     imports = [ (commonOpts { pathType = "file"; }) ];
     options = {
       file = mkOption {
-        type = str;
+        type = nonEmptyStr;
         description = ''
           The path to the file.
         '';
@@ -194,7 +194,7 @@ let
     options = {
       directory = mkOption {
         inherit internal;
-        type = str;
+        type = nonEmptyStr;
         description = ''
           The path to the directory.
         '';
