@@ -90,10 +90,10 @@ let
     patchShebangs $out
   '';
 
-  mkPersistFile = { filePath, persistentStoragePath, method, enableDebugging, ... }:
+  mkPersistFile = { source, destination, method, enableDebugging, ... }:
     let
-      mountPoint = filePath;
-      targetFile = concatPaths [ persistentStoragePath filePath ];
+      mountPoint = destination;
+      targetFile = source;
       args = escapeShellArgs [
         mountPoint
         targetFile
@@ -235,10 +235,10 @@ in
           {
             systemd.services =
               let
-                mkPersistFileService = { filePath, persistentStoragePath, ... }@args:
+                mkPersistFileService = { source, destination, ... }@args:
                   let
-                    targetFile = concatPaths [ persistentStoragePath filePath ];
-                    mountPoint = escapeShellArg filePath;
+                    targetFile = source;
+                    mountPoint = escapeShellArg destination;
                   in
                   {
                     "persist-${escapeSystemdPath targetFile}" = {
@@ -268,11 +268,11 @@ in
 
             boot.initrd.systemd.mounts =
               let
-                mkBindMount = { dirPath, persistentStoragePath, hideMount, allowTrash, ... }: {
+                mkBindMount = { source, destination, hideMount, allowTrash, ... }: {
                   wantedBy = [ "initrd.target" ];
                   before = [ "initrd-nixos-activation.service" ];
-                  where = concatPaths [ "/sysroot" dirPath ];
-                  what = concatPaths [ "/sysroot" persistentStoragePath dirPath ];
+                  where = concatPaths [ "/sysroot" destination ];
+                  what = concatPaths [ "/sysroot" source ];
                   unitConfig.DefaultDependencies = false;
                   type = "none";
                   options = concatStringsSep "," ([
@@ -283,17 +283,17 @@ in
                     "x-gvfs-trash"
                   ]);
                 };
-                dirs = filter (d: elem d.dirPath pathsNeededForBoot) directories;
+                dirs = filter (d: elem d.destination pathsNeededForBoot) directories;
               in
               map mkBindMount dirs;
 
             systemd.mounts =
               let
-                mkBindMount = { dirPath, persistentStoragePath, hideMount, allowTrash, ... }: {
+                mkBindMount = { source, destination, hideMount, allowTrash, ... }: {
                   wantedBy = [ "local-fs.target" ];
                   before = [ "local-fs.target" ];
-                  where = concatPaths [ "/" dirPath ];
-                  what = concatPaths [ persistentStoragePath dirPath ];
+                  where = concatPaths [ "/" destination ];
+                  what = source;
                   unitConfig.DefaultDependencies = false;
                   type = "none";
                   options = concatStringsSep "," ([
@@ -318,8 +318,8 @@ in
                 '';
 
                 mkDirWithPerms =
-                  { dirPath
-                  , persistentStoragePath
+                  { persistentStoragePath
+                  , destination
                   , user
                   , group
                   , mode
@@ -329,7 +329,7 @@ in
                   let
                     args = [
                       persistentStoragePath
-                      dirPath
+                      destination
                       user
                       # Home Manager doesn't seem to know about the user's group
                       (if group == null then users.${user}.group else group)
@@ -366,7 +366,8 @@ in
                           let
                             homeDir = {
                               directory = dir.home;
-                              dirPath = dir.home;
+                              destination = dir.home;
+                              prefix = "/";
                               home = null;
                               mode = "0700";
                               user = dir.user;
@@ -394,7 +395,8 @@ in
                           let
                             persistentStorageDir = {
                               directory = dir.persistentStoragePath;
-                              dirPath = dir.persistentStoragePath;
+                              destination = dir.persistentStoragePath;
+                              prefix = "/";
                               persistentStoragePath = "";
                               home = null;
                               inherit (dir) defaultPerms enableDebugging;
@@ -420,11 +422,7 @@ in
                         # `path`, the parent directory path.
                         mkParent = dir: path: {
                           directory = path;
-                          dirPath =
-                            if dir.home != null then
-                              concatPaths [ dir.home path ]
-                            else
-                              path;
+                          destination = concatPaths [ dir.prefix path ];
                           inherit (dir) persistentStoragePath home enableDebugging;
                           inherit (dir.defaultPerms) user group mode;
                         };
@@ -482,14 +480,14 @@ in
 
             boot.initrd.postMountCommands =
               let
-                neededForBootDirs = filter (dir: elem dir.dirPath pathsNeededForBoot) directories;
-                mkBindMount = { persistentStoragePath, dirPath, ... }:
+                neededForBootDirs = filter (dir: elem dir.destination pathsNeededForBoot) directories;
+                mkBindMount = { source, destination, ... }:
                   let
-                    target = concatPaths [ "/mnt-root" persistentStoragePath dirPath ];
+                    target = concatPaths [ "/mnt-root" source ];
                   in
                   ''
                     mkdir -p ${escapeShellArg target}
-                    mountFS ${escapeShellArgs [ target dirPath ]} bind none
+                    mountFS ${escapeShellArgs [ target destination ]} bind none
                   '';
               in
               mkIf (options.boot.initrd.systemd.enable.visible or true && !config.boot.initrd.systemd.enable)
@@ -502,7 +500,7 @@ in
           # more details, see
           # https://github.com/nix-community/impermanence/issues/229 and
           # https://github.com/nix-community/impermanence/pull/242
-          (mkIf (any (f: f == "/etc/machine-id") (catAttrs "filePath" files)) {
+          (mkIf (any (f: f == "/etc/machine-id") (catAttrs "destination" files)) {
             boot.initrd.systemd.suppressedUnits = [ "systemd-machine-id-commit.service" ];
             systemd.services.systemd-machine-id-commit.unitConfig.ConditionFirstBoot = true;
           })
@@ -525,10 +523,10 @@ in
 
                 directoryAssertions = flatten (catAttrs "assertions" directories);
 
-                filePaths = catAttrs "filePath" files;
+                filePaths = catAttrs "destination" files;
                 duplicateFiles = duplicates filePaths;
 
-                dirPaths = catAttrs "dirPath" directories;
+                dirPaths = catAttrs "destination" directories;
                 duplicateDirs = duplicates dirPaths;
 
                 # `/` is mounted in stage 1 whether or not
@@ -600,7 +598,7 @@ in
                 varLibNixosPersistent =
                   let
                     varDirs = parentsOf "/var/lib/nixos" ++ [ "/var/lib/nixos" ];
-                    persistedDirs = catAttrs "dirPath" directories;
+                    persistedDirs = catAttrs "destination" directories;
                     mountedDirs = catAttrs "mountPoint" (attrValues config.fileSystems);
                     persistedVarDirs = intersectLists varDirs persistedDirs;
                     mountedVarDirs = intersectLists varDirs mountedDirs;

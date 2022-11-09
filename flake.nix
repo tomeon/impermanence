@@ -146,16 +146,16 @@
 
                     ${lib.concatMapStrings (file:
                       let
-                        targetFile = self.lib.concatPaths [ file.persistentStoragePath file.filePath ];
+                        targetFile = file.source;
                       in ''
                         persistence.wait_for_file("${targetFile}", 1)
-                        persistence.succeed("diff ${targetFile} ${file.filePath}")
+                        persistence.succeed("diff ${targetFile} ${file.destination}")
                       '')
                       main.files}
 
                     ${lib.concatMapStrings (dir:
                       let
-                        targetDir = self.lib.concatPaths [ dir.persistentStoragePath dir.dirPath ];
+                        targetDir = dir.source;
                         group =
                           if dir.group == null then
                             nodes.persistence.users.users.${dir.user}.group
@@ -163,7 +163,7 @@
                             dir.group;
                       in ''
                         persistence.wait_for_file("${targetDir}", 1)
-                        persistence.succeed("diff <(stat -c '%Hd %Ld %i' ${targetDir}) <(stat -c '%Hd %Ld %i' ${dir.dirPath})")
+                        persistence.succeed("diff <(stat -c '%Hd %Ld %i' ${targetDir}) <(stat -c '%Hd %Ld %i' ${dir.destination})")
                         persistence.succeed("test ${dir.user} = $(stat -c %U ${targetDir})")
                         persistence.succeed("test ${group} = $(stat -c %G ${targetDir})")
                         persistence.succeed("test ${dir.mode} = $(stat -c %#01a ${targetDir})")
@@ -192,15 +192,15 @@
 
                     ${lib.concatMapStrings (file:
                       let
-                        targetFile = self.lib.concatPaths [ file.persistentStoragePath file.filePath ];
+                        targetFile = file.source;
                       in ''
                         persistence.wait_for_file("${targetFile}", 1)
                         ${if file.method == "auto" then ''
-                          persistence.succeed("diff <(stat -c '%Hd %Ld %i' ${targetFile}) <(stat -c '%Hd %Ld %i' ${file.filePath})")
+                          persistence.succeed("diff <(stat -c '%Hd %Ld %i' ${targetFile}) <(stat -c '%Hd %Ld %i' ${file.destination})")
                         '' else ''
-                          persistence.succeed("test ${targetFile} = $(readlink -f ${file.filePath})")
+                          persistence.succeed("test ${targetFile} = $(readlink -f ${file.destination})")
                         ''}
-                        persistence.succeed("diff ${targetFile} ${file.filePath}")
+                        persistence.succeed("diff ${targetFile} ${file.destination}")
                       '')
                       main.files}
                   '';

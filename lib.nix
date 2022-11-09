@@ -13,6 +13,10 @@ let
     last
     max
     ;
+  inherit (lib.types)
+    coercedTo
+    str
+    ;
 
   # ["/home/user/" "/.screenrc"] -> ["home" "user" ".screenrc"]
   splitPath = paths:
@@ -76,6 +80,9 @@ let
           list;
     in
     result.duplicates;
+
+  coercedToDir = coercedTo str (directory: { inherit directory; });
+  coercedToFile = coercedTo str (file: { inherit file; });
 in
 {
   inherit
@@ -85,5 +92,7 @@ in
     concatPaths
     parentsOf
     duplicates
+    coercedToDir
+    coercedToFile
     ;
 }

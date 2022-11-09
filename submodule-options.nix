@@ -12,16 +12,18 @@ let
     mkOption
     mkDefault
     mkIf
-    mapAttrsToList
     types
     mapAttrs
     optionals
     optionalAttrs
     mkRemovedOptionModule
+    const
     ;
 
   inherit (pkgs.callPackage ./lib.nix { })
     concatPaths
+    coercedToDir
+    coercedToFile
     ;
 
   inherit (types)
@@ -32,7 +34,7 @@ let
     path
     enum
     str
-    coercedTo
+    nonEmptyStr
     unspecified
     ;
 
@@ -41,7 +43,7 @@ let
     inherit user group;
   };
 
-  commonOpts = {
+  commonOpts = { pathType }: common: {
     options = {
       persistentStoragePath = mkOption {
         type = path;
@@ -77,36 +79,89 @@ let
         internal = true;
         default = [ ];
       };
+      prefix = mkOption {
+        # *not* path -- permit stuff that does not start with "/"
+        type = nonEmptyStr;
+        internal = true;
+        default = "/";
+        description = ''
+          Path fragment prepended to {option}`${pathType}` when
+          expanding it relative to
+          {option}`persistentStorageDirectory` and `/`.  Exists to
+          support the implicit home directory that appears before
+          user file and directory specifications.
+        '';
+      };
+      relpath = mkOption {
+        # *not* path -- permit stuff that does not start with "/"
+        type = nonEmptyStr;
+        internal = true;
+        default = concatPaths [ common.config.prefix common.config.${pathType} ];
+        description = ''
+          The file path relative to {option}`persistentStoragePath`
+          and `/`.
+        '';
+      };
+      source = mkOption {
+        type = path;
+        internal = true;
+        default = concatPaths [ common.config.persistentStoragePath common.config.relpath ];
+        description = ''
+          The fully-qualified and normalized path rooted in
+          {option}`persistentStoragePath`.  That is, given
+          {option}`persistentStoragePath` "/foo/bar",
+          {option}`prefix` "bazz/quux", and {option}`${pathType}`
+          "arr/iffic", {option}source` will be
+          "/foo/bar/bazz/quux/arr/iffic".
+        '';
+      };
+      destination = mkOption {
+        type = path;
+        internal = true;
+        default = concatPaths [ "/" common.config.relpath ];
+        description = ''
+          The fully-qualified and normalized path rooted in `/`.
+          That is, given {option}`prefix` "bazz/quux" and
+          {option}`${pathType}` "arr/iffic", {option}`destination`
+          will be "/bazz/quux/arr/iffic".
+        '';
+      };
     };
   };
-  dirPermsOpts = {
-    user = mkOption {
-      type = str;
-      description = ''
-        If the directory doesn't exist in persistent
-        storage it will be created and owned by the user
-        specified by this option.
-      '';
-    };
-    group = mkOption {
-      type = nullOr str;
-      description = ''
-        If the directory doesn't exist in persistent
-        storage it will be created and owned by the
-        group specified by this option.
-      '';
-    };
-    mode = mkOption {
-      type = str;
-      example = "0700";
-      description = ''
-        If the directory doesn't exist in persistent
-        storage it will be created with the mode
-        specified by this option.
-      '';
+  dirPermsOpts = { internal ? false }: {
+    options = {
+      user = mkOption {
+        inherit internal;
+        type = str;
+        description = ''
+          If the directory doesn't exist in persistent
+          storage it will be created and owned by the user
+          specified by this option.
+        '';
+      };
+      group = mkOption {
+        inherit internal;
+        type = nullOr str;
+        description = ''
+          If the directory doesn't exist in persistent
+          storage it will be created and owned by the
+          group specified by this option.
+        '';
+      };
+      mode = mkOption {
+        inherit internal;
+        type = str;
+        example = "0700";
+        description = ''
+          If the directory doesn't exist in persistent
+          storage it will be created with the mode
+          specified by this option.
+        '';
+      };
     };
   };
   fileOpts = {
+    imports = [ (commonOpts { pathType = "file"; }) ];
     options = {
       file = mkOption {
         type = str;
@@ -114,15 +169,11 @@ let
           The path to the file.
         '';
       };
-      parentDirectory =
-        commonOpts.options //
-        mapAttrs
-          (_: x:
-            if x._type or null == "option" then
-              x // { internal = true; }
-            else
-              x)
-          dirOpts.options;
+      parentDirectory = mkOption {
+        description = "Options pertaining to this file's parent directory";
+        default = { };
+        type = submodule (dirOpts { internal = true; });
+      };
       method = mkOption {
         type = enum [ "auto" "symlink" ];
         default = "auto";
@@ -133,21 +184,23 @@ let
           doesn't work.
         '';
       };
-      filePath = mkOption {
-        type = path;
-        internal = true;
-      };
     };
   };
-  dirOpts = {
+  dirOpts = { internal ? false }: {
+    imports = [
+      (commonOpts { pathType = "directory"; })
+      (dirPermsOpts { })
+    ];
     options = {
       directory = mkOption {
+        inherit internal;
         type = str;
         description = ''
           The path to the directory.
         '';
       };
       hideMount = mkOption {
+        inherit internal;
         type = bool;
         default = config.hideMounts;
         defaultText = "environment.persistence.‹name›.hideMounts";
@@ -158,6 +211,7 @@ let
         '';
       };
       allowTrash = mkOption {
+        inherit internal;
         type = bool;
         default = config.allowTrash;
         defaultText = "environment.persistence.‹name›.allowTrash";
@@ -166,42 +220,38 @@ let
           Whether to allow newer GIO-based applications to trash files.
         '';
       };
-      # Save the default permissions at the level the
-      # directory resides. This used when creating its
-      # parent directories, giving them reasonable
-      # default permissions unaffected by the
-      # directory's own.
-      defaultPerms = mapAttrs (_: x: x // { internal = true; }) dirPermsOpts;
-      dirPath = mkOption {
-        type = path;
-        internal = true;
+      defaultPerms = mkOption {
+        type = submodule (dirPermsOpts { internal = true; });
+        default = { };
+        description = ''
+          The default permissions at the level the directory
+          resides. This used when creating its parent directories,
+          giving them reasonable default permissions unaffected by
+          the directory's own.
+        '';
       };
-    } // dirPermsOpts;
+    };
+  };
+  homeConfig = mkIf (homeDir != null) {
+    home = homeDir;
+    prefix = homeDir;
   };
   file = submodule [
-    commonOpts
     fileOpts
-    (mkIf (homeDir != null) { home = homeDir; })
+    homeConfig
     {
-      parentDirectory = mkDefault defaultPerms;
+      parentDirectory = mapAttrs (const mkDefault) defaultPerms;
     }
-    ({ config, ... }:
-      let
-        parentPath = if config.home != null then config.home else "/";
+    ({ config, ... }: {
+      parentDirectory = {
         directory = dirOf config.file;
-      in
-      {
-        parentDirectory = {
-          dirPath = concatPaths [ parentPath directory ];
-          inherit directory defaultPerms;
-          inherit (config) home persistentStoragePath;
-        };
-        filePath = concatPaths [ parentPath config.file ];
-      })
+        inherit (config) persistentStoragePath home prefix;
+        defaultPerms = mapAttrs (const mkDefault) defaultPerms;
+      };
+    })
   ];
-  dir = submodule ([
-    commonOpts
-    dirOpts
+  dir = submodule [
+    (dirOpts { })
     {
       imports = [
         (mkRemovedOptionModule
@@ -213,16 +263,12 @@ let
           '')
       ];
     }
-    (mkIf (homeDir != null) { home = homeDir; })
-    ({ config, ... }:
-      let
-        home = if config.home != null then config.home else "/";
-      in
-      {
-        defaultPerms = mkDefault defaultPerms;
-        dirPath = concatPaths [ home config.directory ];
-      })
-  ] ++ (mapAttrsToList (n: v: { ${n} = mkDefault v; }) defaultPerms));
+    homeConfig
+    {
+      defaultPerms = mkDefault defaultPerms;
+    }
+    (mapAttrs (const mkDefault) defaultPerms)
+  ];
 
 in
 {
@@ -258,7 +304,7 @@ in
   options =
     {
       files = mkOption {
-        type = listOf (coercedTo str (f: { file = f; }) file);
+        type = listOf (coercedToFile file);
         default = [ ];
         example = [
           "/etc/machine-id"
@@ -270,7 +316,7 @@ in
       };
 
       directories = mkOption {
-        type = listOf (coercedTo str (d: { directory = d; }) dir);
+        type = listOf (coercedToDir dir);
         default = [ ];
         example = [
           "/var/log"
