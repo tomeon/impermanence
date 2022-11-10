@@ -4,8 +4,6 @@ let
   inherit (lib)
     attrNames
     attrValues
-    mapAttrsToList
-    zipAttrsWith
     flatten
     mkAfter
     mkOption
@@ -16,6 +14,7 @@ let
     unique
     concatMap
     concatMapStrings
+    concatMapStringsSep
     escapeShellArg
     escapeShellArgs
     recursiveUpdate
@@ -51,39 +50,141 @@ let
     concatPaths
     parentsOf
     duplicates
+    toposortDirs
+    extractPersistentStoragePaths
     ;
 
   inherit (config.users) users;
 
-  cfg = config.environment.persistence;
-
-  # All persistent storage path submodule values zipped together into
-  # one set. This includes paths from the Home Manager persistence
-  # module and `users` submodules.
-  allPersistentStoragePaths =
-    let
-      # All enabled system paths
-      nixos = filter (v: v.enable) (attrValues cfg);
-
-      # Get the files and directories from the `users` submodules of
-      # enabled system paths
-      nixosUsers = flatten (map attrValues (catAttrs "users" nixos));
-
-      # Fetch enabled paths from all Home Manager users who have the
-      # persistence module loaded
-      homeManager =
-        let
-          paths = flatten
-            (mapAttrsToList
-              (_name: value:
-                attrValues (value.home.persistence or { }))
-              config.home-manager.users or { });
-        in
-        filter (v: v.enable) paths;
-    in
-    zipAttrsWith (_: flatten) (nixos ++ nixosUsers ++ homeManager);
+  allPersistentStoragePaths = extractPersistentStoragePaths config;
 
   inherit (allPersistentStoragePaths) files directories;
+
+  # Topologically sort the directories we need to create, chown, chmod, etc.
+  # The idea is to handle more "fundamental" directories (fewer "/" elements)
+  # first, and also to prefer explicitly-defined directories over
+  # implicitly-defined ones (<- created as parent directories of
+  # explicitly-specified files).
+  sortedDirs =
+    let
+      # The parent directories of files.
+      fileDirs = unique (catAttrs "parentDirectory" files);
+
+      # All the directories actually listed by the user and the
+      # parent directories of listed files.
+      explicitDirs = directories ++ fileDirs;
+
+      # Home directories have to be handled specially, since
+      # they're at the permissions boundary where they
+      # themselves should be owned by the user and have stricter
+      # permissions than regular directories, whereas its parent
+      # should be owned by root and have regular permissions.
+      #
+      # This simply collects all the home directories and sets
+      # the appropriate permissions and ownership.
+      homeDirs =
+        foldl'
+          (state: dir:
+            let
+              homeDir = {
+                directory = dir.home;
+                relpath = dir.home;
+                source = concatPaths [ dir.persistentStoragePath dir.home ];
+                destination = dir.home;
+                prefix = "/";
+                home = null;
+                mode = "0700";
+                user = dir.user;
+                group = users.${dir.user}.group;
+                inherit defaultPerms;
+                inherit (dir) persistentStoragePath enableDebugging;
+              };
+            in
+            if dir.home != null then
+              if !(elem homeDir state) then
+                state ++ [ homeDir ]
+              else
+                state
+            else
+              state
+          )
+          [ ]
+          explicitDirs;
+
+      # Persistent storage directories. These need to be created
+      # unless they're at the root of a filesystem.
+      persistentStorageDirs =
+        foldl'
+          (state: dir:
+            let
+              persistentStorageDir = {
+                directory = dir.persistentStoragePath;
+                relpath = dir.persistentStoragePath;
+                source = dir.persistentStoragePath;
+                destination = dir.persistentStoragePath;
+                prefix = "/";
+                persistentStoragePath = "";
+                home = null;
+                inherit (dir) defaultPerms enableDebugging;
+                inherit (dir.defaultPerms) user group mode;
+              };
+            in
+            if dir.home == null && !(elem persistentStorageDir state) then
+              state ++ [ persistentStorageDir ]
+            else
+              state
+          )
+          [ ]
+          (explicitDirs ++ homeDirs);
+
+      # Generate entries for all parent directories of the
+      # argument directories, listed in the order they need to
+      # be created. The parent directories are assigned default
+      # permissions.
+      mkParentDirs = dirs:
+        let
+          # Create a new directory item from `dir`, the child
+          # directory item to inherit properties from and
+          # `path`, the parent directory path.
+          mkParent = dir: path:
+            let
+              relpath = concatPaths [ dir.prefix path ];
+            in
+            {
+              inherit relpath;
+              directory = path;
+              source = concatPaths [ dir.persistentStoragePath relpath ];
+              destination = concatPaths [ "/" relpath ];
+              inherit (dir) persistentStoragePath home enableDebugging;
+              inherit (dir.defaultPerms) user group mode;
+            };
+          # Create new directory items for all parent
+          # directories of a directory, except `/`.
+          mkParents = dir:
+            map (mkParent dir) (filter (p: p != "/") (parentsOf dir.directory));
+        in
+        unique (flatten (map mkParents dirs));
+
+      persistentStorageDirParents = mkParentDirs persistentStorageDirs;
+
+      # Parent directories of home folders. This is usually only
+      # /home, unless the user's home is in a non-standard
+      # location.
+      homeDirParents = mkParentDirs homeDirs;
+
+      # Parent directories of all explicitly listed directories.
+      parentDirs = mkParentDirs explicitDirs;
+
+      # All directories in the order they should be created.
+      allDirs =
+        persistentStorageDirParents
+        ++ persistentStorageDirs
+        ++ homeDirParents
+        ++ homeDirs
+        ++ parentDirs
+        ++ explicitDirs;
+    in
+    toposortDirs allDirs;
 
   mountFile = pkgs.runCommand "persistence-mount-file" { buildInputs = [ pkgs.bash ]; } ''
     cp ${./mount-file.bash} $out
@@ -344,118 +445,10 @@ in
                 # Build an activation script which creates all persistent
                 # storage directories we want to bind mount.
                 dirCreationScript =
-                  let
-                    # The parent directories of files.
-                    fileDirs = unique (catAttrs "parentDirectory" files);
-
-                    # All the directories actually listed by the user and the
-                    # parent directories of listed files.
-                    explicitDirs = directories ++ fileDirs;
-
-                    # Home directories have to be handled specially, since
-                    # they're at the permissions boundary where they
-                    # themselves should be owned by the user and have stricter
-                    # permissions than regular directories, whereas its parent
-                    # should be owned by root and have regular permissions.
-                    #
-                    # This simply collects all the home directories and sets
-                    # the appropriate permissions and ownership.
-                    homeDirs =
-                      foldl'
-                        (state: dir:
-                          let
-                            homeDir = {
-                              directory = dir.home;
-                              destination = dir.home;
-                              prefix = "/";
-                              home = null;
-                              mode = "0700";
-                              user = dir.user;
-                              group = users.${dir.user}.group;
-                              inherit defaultPerms;
-                              inherit (dir) persistentStoragePath enableDebugging;
-                            };
-                          in
-                          if dir.home != null then
-                            if !(elem homeDir state) then
-                              state ++ [ homeDir ]
-                            else
-                              state
-                          else
-                            state
-                        )
-                        [ ]
-                        explicitDirs;
-
-                    # Persistent storage directories. These need to be created
-                    # unless they're at the root of a filesystem.
-                    persistentStorageDirs =
-                      foldl'
-                        (state: dir:
-                          let
-                            persistentStorageDir = {
-                              directory = dir.persistentStoragePath;
-                              destination = dir.persistentStoragePath;
-                              prefix = "/";
-                              persistentStoragePath = "";
-                              home = null;
-                              inherit (dir) defaultPerms enableDebugging;
-                              inherit (dir.defaultPerms) user group mode;
-                            };
-                          in
-                          if dir.home == null && !(elem persistentStorageDir state) then
-                            state ++ [ persistentStorageDir ]
-                          else
-                            state
-                        )
-                        [ ]
-                        (explicitDirs ++ homeDirs);
-
-                    # Generate entries for all parent directories of the
-                    # argument directories, listed in the order they need to
-                    # be created. The parent directories are assigned default
-                    # permissions.
-                    mkParentDirs = dirs:
-                      let
-                        # Create a new directory item from `dir`, the child
-                        # directory item to inherit properties from and
-                        # `path`, the parent directory path.
-                        mkParent = dir: path: {
-                          directory = path;
-                          destination = concatPaths [ dir.prefix path ];
-                          inherit (dir) persistentStoragePath home enableDebugging;
-                          inherit (dir.defaultPerms) user group mode;
-                        };
-                        # Create new directory items for all parent
-                        # directories of a directory, except `/`.
-                        mkParents = dir:
-                          map (mkParent dir) (filter (p: p != "/") (parentsOf dir.directory));
-                      in
-                      unique (flatten (map mkParents dirs));
-
-                    persistentStorageDirParents = mkParentDirs persistentStorageDirs;
-
-                    # Parent directories of home folders. This is usually only
-                    # /home, unless the user's home is in a non-standard
-                    # location.
-                    homeDirParents = mkParentDirs homeDirs;
-
-                    # Parent directories of all explicitly listed directories.
-                    parentDirs = mkParentDirs explicitDirs;
-
-                    # All directories in the order they should be created.
-                    allDirs =
-                      persistentStorageDirParents
-                      ++ persistentStorageDirs
-                      ++ homeDirParents
-                      ++ homeDirs
-                      ++ parentDirs
-                      ++ explicitDirs;
-                  in
                   pkgs.writeShellScript "persistence-run-create-directories" ''
                     _status=0
                     trap "_status=1" ERR
-                    ${concatMapStrings mkDirWithPerms allDirs}
+                    ${concatMapStrings mkDirWithPerms sortedDirs.result}
                     exit $_status
                   '';
 
@@ -588,6 +581,26 @@ in
                         times:
                           ${concatStringsSep "\n      " duplicateDirs}
                   '';
+                }
+                {
+                  assertion = !(sortedDirs ? cycle);
+                  message =
+                    let
+                      showChain = sep: concatMapStringsSep sep (dir: "'${dir.source}:${dir.destination}'");
+                      dummyDir = { source = "<none>"; destination = "<none>"; };
+                      cycle = showChain " -> " (sortedDirs.cycle or [ dummyDir ]);
+                      loops = showChain ", " (sortedDirs.loops or [ dummyDir ]);
+                    in
+                    ''
+                      environment.persistence:
+                          Unable to topologically sort persistent storage source and destination directories (directories shown below as '<source>:<destination>'):
+
+                          Persistent storage directory dependency path ${cycle} loops to ${loops}.
+
+                          This can happen when the source path of one directory is a prefix of the source path of a second, and the destination path of the second directory is a prefix of the destination path of the first.
+
+                          Issues like these prevent the 'environment.persistence' module from creating source and destination directories and setting their permissions in a stable and consistent order.
+                    '';
                 }
               ];
 
