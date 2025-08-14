@@ -59,133 +59,14 @@ let
 
   allPersistentStoragePaths = extractPersistentStoragePaths config;
 
-  inherit (allPersistentStoragePaths) files directories;
+  inherit (allPersistentStoragePaths) files directories hierarchy;
 
   # Topologically sort the directories we need to create, chown, chmod, etc.
   # The idea is to handle more "fundamental" directories (fewer "/" elements)
   # first, and also to prefer explicitly-defined directories over
   # implicitly-defined ones (<- created as parent directories of
   # explicitly-specified files).
-  sortedDirs =
-    let
-      # The parent directories of files.
-      fileDirs = unique (catAttrs "parentDirectory" files);
-
-      # All the directories actually listed by the user and the
-      # parent directories of listed files.
-      explicitDirs = directories ++ fileDirs;
-
-      # Home directories have to be handled specially, since
-      # they're at the permissions boundary where they
-      # themselves should be owned by the user and have stricter
-      # permissions than regular directories, whereas its parent
-      # should be owned by root and have regular permissions.
-      #
-      # This simply collects all the home directories and sets
-      # the appropriate permissions and ownership.
-      homeDirs =
-        foldl'
-          (state: dir:
-            let
-              homeDir = {
-                directory = dir.home;
-                relpath = dir.home;
-                source = concatPaths [ dir.persistentStoragePath dir.home ];
-                destination = dir.home;
-                prefix = "/";
-                home = null;
-                mode = "0700";
-                user = dir.user;
-                group = users.${dir.user}.group;
-                inherit defaultPerms;
-                inherit (dir) persistentStoragePath enableDebugging;
-              };
-            in
-            if dir.home != null then
-              if !(elem homeDir state) then
-                state ++ [ homeDir ]
-              else
-                state
-            else
-              state
-          )
-          [ ]
-          explicitDirs;
-
-      # Persistent storage directories. These need to be created
-      # unless they're at the root of a filesystem.
-      persistentStorageDirs =
-        foldl'
-          (state: dir:
-            let
-              persistentStorageDir = {
-                directory = dir.persistentStoragePath;
-                relpath = dir.persistentStoragePath;
-                source = dir.persistentStoragePath;
-                destination = dir.persistentStoragePath;
-                prefix = "/";
-                persistentStoragePath = "";
-                home = null;
-                inherit (dir) defaultPerms enableDebugging;
-                inherit (dir.defaultPerms) user group mode;
-              };
-            in
-            if dir.home == null && !(elem persistentStorageDir state) then
-              state ++ [ persistentStorageDir ]
-            else
-              state
-          )
-          [ ]
-          (explicitDirs ++ homeDirs);
-
-      # Generate entries for all parent directories of the
-      # argument directories, listed in the order they need to
-      # be created. The parent directories are assigned default
-      # permissions.
-      mkParentDirs = dirs:
-        let
-          # Create a new directory item from `dir`, the child
-          # directory item to inherit properties from and
-          # `path`, the parent directory path.
-          mkParent = dir: path:
-            let
-              relpath = concatPaths [ dir.prefix path ];
-            in
-            {
-              inherit relpath;
-              directory = path;
-              source = concatPaths [ dir.persistentStoragePath relpath ];
-              destination = concatPaths [ "/" relpath ];
-              inherit (dir) persistentStoragePath home enableDebugging;
-              inherit (dir.defaultPerms) user group mode;
-            };
-          # Create new directory items for all parent
-          # directories of a directory, except `/`.
-          mkParents = dir:
-            map (mkParent dir) (filter (p: p != "/") (parentsOf dir.directory));
-        in
-        unique (flatten (map mkParents dirs));
-
-      persistentStorageDirParents = mkParentDirs persistentStorageDirs;
-
-      # Parent directories of home folders. This is usually only
-      # /home, unless the user's home is in a non-standard
-      # location.
-      homeDirParents = mkParentDirs homeDirs;
-
-      # Parent directories of all explicitly listed directories.
-      parentDirs = mkParentDirs explicitDirs;
-
-      # All directories in the order they should be created.
-      allDirs =
-        persistentStorageDirParents
-        ++ persistentStorageDirs
-        ++ homeDirParents
-        ++ homeDirs
-        ++ parentDirs
-        ++ explicitDirs;
-    in
-    toposortDirs allDirs;
+  sortedDirs = toposortDirs (hierarchy ++ directories);
 
   mountFile = pkgs.runCommand "persistence-mount-file" { buildInputs = [ pkgs.bash ]; } ''
     cp ${./mount-file.bash} $out
@@ -207,11 +88,6 @@ let
       ${mountFile} ${args}
     '';
 
-  defaultPerms = {
-    mode = "0755";
-    user = "root";
-    group = "root";
-  };
 in
 {
   options = {
@@ -420,22 +296,24 @@ in
                 '';
 
                 mkDirWithPerms =
-                  { persistentStoragePath
+                  { source
                   , destination
                   , user
                   , group
                   , mode
+                  , umask
                   , enableDebugging
                   , ...
                   }:
                   let
                     args = [
-                      persistentStoragePath
+                      source
                       destination
                       user
                       # Home Manager doesn't seem to know about the user's group
-                      (if group == null then users.${user}.group else group)
+                      (if group == null && user != null then users.${user}.group else group)
                       mode
+                      umask
                       enableDebugging
                     ];
                   in

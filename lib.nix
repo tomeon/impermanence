@@ -21,10 +21,20 @@ let
     mapAttrsToList
     unique
     concatMap
+    all
+    hasAttr
+    toList
+    listToAttrs
+    nameValuePair
+    flip
     ;
   inherit (lib.types)
     coercedTo
     nonEmptyStr
+    addCheck
+    listOf
+    attrsOf
+    either
     ;
 
   # ["/home/user/" "/.screenrc"] -> ["home" "user" ".screenrc"]
@@ -93,6 +103,20 @@ let
   coercedToDir = coercedTo nonEmptyStr (directory: { inherit directory; });
   coercedToFile = coercedTo nonEmptyStr (file: { inherit file; });
 
+  checkedListOf = type: addCheck (listOf type) (all type.check);
+  attrsOfWith = type: names: addCheck (attrsOf type) (x: all (flip hasAttr x) (toList names));
+
+  maybeNamed = type: name:
+    let
+      convertItem = item:
+        if builtins.isAttrs item
+        then nameValuePair item.${name} item
+        else nameValuePair item { ${name} = item; };
+    in
+    coercedTo (checkedListOf type) (list: listToAttrs (map convertItem list));
+  maybeNamedDir = maybeNamed (either nonEmptyStr (attrsOfWith nonEmptyStr "directory")) "directory";
+  maybeNamedFile = maybeNamed (either nonEmptyStr (attrsOfWith nonEmptyStr "file")) "file";
+
   # Append a trailing slash to a path if it does not already have one.
   #
   # Motivated by `normalisePath`, a helper function used by `fsBefore` from
@@ -138,10 +162,20 @@ let
           # Similarly, `b` depends on `a` if `a.destination` is a strict prefix
           # of `b.destination`.
           strictPrefixOfDestination = a: b: strictPrefix a.normalized.destination b.normalized.destination;
+
+          siblingBefore =
+            let
+              isSibling = p: q: (builtins.dirOf p) == (builtins.dirOf q);
+            in
+            a: b:
+              (isSibling a.normalized.source b.normalized.source && a.normalized.source < b.normalized.source)
+              ||
+              (isSibling a.normalized.destination b.normalized.destination && a.normalized.destination < b.normalized.destination);
         in
         a: b:
           strictPrefixOfSource a b
-          || strictPrefixOfDestination a b;
+          || strictPrefixOfDestination a b
+          || siblingBefore a b;
     in
     dirs: toposort dirBefore (normalizeDirs dirs);
 
@@ -169,7 +203,13 @@ let
         in
         filter (v: v.enable) paths;
     in
-    zipAttrsWith (_: flatten) (nixos ++ nixosUsers ++ homeManager);
+    zipAttrsWith
+      (name: values:
+        let
+          flattened = flatten values;
+        in
+        if elem name [ "directories" "hierarchy" "files" ] then concatMap attrValues flattened else flattened)
+      (nixos ++ nixosUsers ++ homeManager);
 
   recursivePersistentPaths =
     let
@@ -196,5 +236,7 @@ in
     toposortDirs
     extractPersistentStoragePaths
     recursivePersistentPaths
+    maybeNamedDir
+    maybeNamedFile
     ;
 }

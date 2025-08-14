@@ -135,7 +135,13 @@
                     nixos = nodes.persistence.environment.persistence.main;
                     nixos-users = nodes.persistence.environment.persistence.main.users.bird or { };
                     home-manager = nodes.persistence.home-manager.users.bird.home.persistence.main or { };
-                    main = lib.zipAttrsWith (_name: lib.flatten) [ nixos nixos-users home-manager ];
+                    main = lib.zipAttrsWith
+                      (name: values:
+                        if lib.elem name [ "files" "directories" "hierarchy" ] then
+                          lib.concatMap lib.attrValues (lib.flatten values)
+                        else
+                          lib.flatten values)
+                      [ nixos nixos-users home-manager ];
                   in
                   ''
                     persistence.start(allow_reboot=True)
