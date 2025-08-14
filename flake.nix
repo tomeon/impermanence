@@ -202,6 +202,19 @@
               };
           in
           {
+            formatter = pkgs.callPackage
+              ({ lib, runCommand, self }: runCommand "impermanence-flake-formatter-check"
+                {
+                  inherit self;
+                  check = lib.getExe (self.formatter.${system}.override { checkMode = true; });
+                } ''
+                cd "$self" || exit
+                "$check" || exit
+                echo OK > "$out"
+              '')
+              {
+                inherit self;
+              };
             nixos = mkTest {
               name = "nixos-persistence";
               configuration = {
@@ -326,6 +339,7 @@
                  , shfmt
                  , lib
                  , writers
+                 , checkMode ? false
                  }: writers.writeBashBin "impermanence-flake-formatter"
                   {
                     makeWrapperArgs = [
@@ -349,9 +363,23 @@
                     find "$@" -type f -print0 | filter-shell-scripts
                   }
 
-                  { nix_expressions | xargs -0 -- nixpkgs-fmt ; } || rc="$?"
+                  declare -a failed=()
 
-                  { shell_scripts | xargs -0 -- shfmt -i 4 -w ; } || rc="$?"
+                  { nix_expressions | xargs -0 -- nixpkgs-fmt ${lib.optionalString checkMode "--check"} ; } || {
+                    rc="$?"
+                    failed+=(nixpkgs-fmt)
+                  }
+
+                  { shell_scripts | xargs -0 -- shfmt -i 4 ${if checkMode then "-d" else "-w"} ; } || {
+                    rc="$?"
+                    failed+=(shfmt)
+                  }
+
+                  ${lib.optionalString checkMode ''
+                  if (( "''${#failed[@]}" > 0 )); then
+                    printf 1>&2 -- 'FAIL: %s\n' "''${failed[@]}"
+                  fi
+                  ''}
 
                   exit "$rc"
                 '')
