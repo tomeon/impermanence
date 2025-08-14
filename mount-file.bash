@@ -20,13 +20,16 @@ targetFile="$2"
 method="$3"
 debug="$4"
 
-trace() {
-    if ((debug)); then
-        echo "$@"
-    fi
-}
 if ((debug)); then
+    trace() {
+        echo "$@"
+    }
+
     set -o xtrace
+else
+    trace() {
+        :
+    }
 fi
 
 if [[ -L $mountPoint && $(readlink -f "$mountPoint") == "$targetFile" ]]; then
