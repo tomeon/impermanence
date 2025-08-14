@@ -61,7 +61,7 @@
                 inherit name;
                 nodes = {
                   persistence =
-                    { config, ... }:
+                    { ... }:
                     {
                       virtualisation.diskImage = "./persistent.qcow2";
                       virtualisation.graphics = false;
